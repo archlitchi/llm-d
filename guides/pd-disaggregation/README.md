@@ -307,6 +307,13 @@ For model sources, caching, and startup optimization, see the [Model Loading and
 
 **Apply the Kustomize overlay** for your accelerator and model server. Each overlay deploys a prefill role (pods labeled `llm-d.ai/role=prefill`) and a decode role (`llm-d.ai/role=decode`, with the routing sidecar in front of the engine): the `prefill` and `decode` roles of a `DisaggregatedSet`. See [Configure the environment](#configure-the-environment) for the `INFRA_PROVIDER` values of each accelerator.
 
+On NVIDIA GPU and TPU7x dynamic sub-slices, the decode routing sidecar runs with `--enable-ssrf-protection=true`.
+It accepts a prefill target only when the target is a pod of the `${GUIDE_NAME}` InferencePool on a pool target port, and rejects any other value of the prefill header with `403`.
+The overlay gives the decode service account a `Role` to list and watch all InferencePools and pods in the namespace.
+The sidecar filters those watches by pool name and pod selector.
+The overlay mounts a service account token in the sidecar container only.
+See [SSRF Protection](https://github.com/llm-d/llm-d-router/blob/main/docs/disaggregation.md#ssrf-protection) in the router docs.
+
 <!-- tabs:start group=modelserver -->
 <details open>
 <summary><b>Default (NVIDIA GPU, AMD)</b></summary>
@@ -333,7 +340,7 @@ kubectl apply -n ${NAMESPACE} \
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.xpu[0] end -->
 
-The Intel XPU SGLang overlay (`xpu/sglang/base`) uses the nightly `llm-d-xpu-sglang` image, which bundles NIXL built against a Level Zero-enabled UCX, and registers the KV cache in XPU memory directly with NIXL; UCX then copies it through host buffers via `ze_copy` over TCP. It sets `UCX_MEMTYPE_CACHE=n` so UCX detects XPU memory instead of treating it as host memory, `--disaggregation-decode-retraction-backup=cpu_tensor` on decode, and `SGLANG_DISAGG_PREFILL_EARLY_SEND_CACHED_PREFIX=0` on prefill to avoid CUDA-only code paths.
+The Intel XPU SGLang overlay (`xpu/sglang/base`) uses the upstream `lmsysorg/sglang` XPU release image, which bundles NIXL built against a Level Zero-enabled UCX, and registers the KV cache in XPU memory directly with NIXL; UCX then copies it through host buffers via `ze_copy` over TCP. It sets `UCX_MEMTYPE_CACHE=n` so UCX detects XPU memory instead of treating it as host memory, and `--disaggregation-decode-retraction-backup=cpu_tensor` on decode.
 Its prefill liveness and readiness probes allow longer response times because `/health` waits for the scheduler; a long chunked prefill can temporarily make the endpoint return 503. Client disconnects through the Router do not currently cancel the corresponding SGLang P/D work, so plan capacity accordingly.
 
 To transfer KV over RDMA instead of TCP, set `INFRA_PROVIDER=rdma`. This overlay requests an RDMA NIC alongside each XPU using DRA and constrains the pair to the same PCIe root, then sets `UCX_TLS=ib,rc,ze_copy` while retaining `UCX_MEMTYPE_CACHE=n`. It requires the `dranet-rdma` DeviceClass and RDMA-capable NICs on both the prefill and decode nodes; the base overlay does not require DRANet.
